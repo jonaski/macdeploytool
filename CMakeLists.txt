@@ -65,6 +65,8 @@ add_executable(macdeploytool
   src/frameworkinfo.h
   src/deploymentinfo.cpp
   src/deploymentinfo.h
+  src/macholoadcommands.cpp
+  src/macholoadcommands.h
   src/macdeploytool.cpp
   src/macdeploytool.h
   ${APPIMAGEDEPLOY_RESOURCES}

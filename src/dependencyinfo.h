@@ -5,8 +5,8 @@
 //
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only WITH Qt-GPL-exception-1.0
 
-#ifndef OTOOLINFO_H
-#define OTOOLINFO_H
+#ifndef DEPENDENCYINFO_H
+#define DEPENDENCYINFO_H
 
 #include <QList>
 #include <QString>
@@ -14,7 +14,7 @@
 
 #include "dylibinfo.h"
 
-class OtoolInfo {
+class DependencyInfo {
  public:
   QString install_name;
   QString binary_path;
@@ -23,4 +23,4 @@ class OtoolInfo {
   QList<DylibInfo> dependencies;
 };
 
-#endif  // OTOOLINFO_H
+#endif  // DEPENDENCYINFO_H

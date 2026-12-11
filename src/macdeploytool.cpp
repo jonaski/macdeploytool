@@ -35,6 +35,7 @@
 
 #include "logging.h"
 #include "macdeploytool.h"
+#include "macholoadcommands.h"
 
 using namespace Qt::StringLiterals;
 
@@ -86,7 +87,6 @@ bool MacDeployTool::CheckRequiredTools(const bool run_strip, const bool run_code
   };
 
   const QList<Tool> tools = {
-    { u"otool"_s, true },
     { u"install_name_tool"_s, true },
     { u"strip"_s, run_strip },
     { u"codesign"_s, run_codesign },
@@ -269,75 +269,50 @@ void MacDeployTool::Patch_debugInInfoPlist(const QString &info_plist_path) {
 
 }
 
-OtoolInfo MacDeployTool::FindDependencyInfo(const QString &binary_path) {
+DependencyInfo MacDeployTool::FindDependencyInfo(const QString &binary_path) {
 
-  OtoolInfo toolinfo;
-  toolinfo.binary_path = binary_path;
+  DependencyInfo dependency_info;
+  dependency_info.binary_path = binary_path;
 
-  LogDebug() << "Using otool:";
+  LogDebug() << "Reading load commands:";
   LogDebug() << " inspecting" << binary_path;
 
-  QProcess process_otool;
-  process_otool.start(u"otool"_s, QStringList() << u"-L"_s << binary_path);
-  process_otool.waitForFinished(-1);
-
-  if (process_otool.exitStatus() != QProcess::NormalExit || process_otool.exitCode() != 0) {
-    LogError() << process_otool.readAllStandardError();
-    return toolinfo;
+  MachOLoadCommands commands;
+  if (!MachOLoadCommands::Read(binary_path, commands)) {
+    return dependency_info;
   }
 
-  static const QRegularExpression regexp(u"^\\t(.+) \\(compatibility version (\\d+\\.\\d+\\.\\d+), current version (\\d+\\.\\d+\\.\\d+)(, weak|, reexport)?\\)$"_s);
-
-  const QString output = QString::fromUtf8(process_otool.readAllStandardOutput());
-  QStringList output_lines = output.split(u'\n', Qt::SkipEmptyParts);
-  if (output_lines.size() < 2) {
-    LogError() << "Could not parse otool output:" << output;
-    return toolinfo;
+  QList<DylibInfo> dylibs = commands.dylibs;
+  if (dylibs.isEmpty()) {
+    LogError() << "No dylib load commands in" << binary_path;
+    return dependency_info;
   }
 
-  output_lines.removeFirst();  // Remove line containing the binary path
   if (binary_path.contains(".framework/"_L1) || binary_path.endsWith(".dylib"_L1)) {
-    const QRegularExpressionMatch regexp_match = regexp.match(output_lines.constFirst());
-    if (regexp_match.hasMatch()) {
-      const QString installname = regexp_match.captured(1);
-      if (QFileInfo(binary_path).fileName() == QFileInfo(installname).fileName()) {
-        toolinfo.install_name = installname;
-        toolinfo.compatibility_version = QVersionNumber::fromString(regexp_match.captured(2));
-        toolinfo.current_version = QVersionNumber::fromString(regexp_match.captured(3));
-        output_lines.removeFirst();
-      }
-      else {
-        toolinfo.install_name = binary_path;
-      }
+    const DylibInfo &id = dylibs.constFirst();
+    if (QFileInfo(binary_path).fileName() == QFileInfo(id.binary_path).fileName()) {
+      dependency_info.install_name = id.binary_path;
+      dependency_info.compatibility_version = id.compatibility_version;
+      dependency_info.current_version = id.current_version;
+      dylibs.removeFirst();
     }
     else {
-      LogDebug() << "Could not parse otool output line:" << output_lines.constFirst();
-      output_lines.removeFirst();
+      dependency_info.install_name = binary_path;
     }
   }
 
-  for (const QString &output_line : as_const(output_lines)) {
-    const QRegularExpressionMatch regexp_match = regexp.match(output_line);
-    if (regexp_match.hasMatch()) {
-      if (regexp_match.captured(1) == toolinfo.install_name) {
-        continue;  // Another arch reference to the same binary
-      }
-      DylibInfo dylibinfo;
-      dylibinfo.binary_path = regexp_match.captured(1);
-      dylibinfo.compatibility_version = QVersionNumber::fromString(regexp_match.captured(2));
-      dylibinfo.current_version = QVersionNumber::fromString(regexp_match.captured(3));
-      toolinfo.dependencies << dylibinfo;
+  for (const DylibInfo &dylib : as_const(dylibs)) {
+    if (dylib.binary_path == dependency_info.install_name) {
+      continue;  // Another arch reference to the same binary
     }
-    else {
-      LogDebug() << "Could not parse otool output line:" << output_line;
-    }
+    dependency_info.dependencies << dylib;
   }
 
-  return toolinfo;
+  return dependency_info;
 
 }
 
-FrameworkInfo MacDeployTool::ParseOtoolLibraryLine(const QString &line, const QString &appbundle_path, const QList<QString> &rpaths, const bool use_debug_libs) {
+FrameworkInfo MacDeployTool::ParseLibraryPath(const QString &line, const QString &appbundle_path, const QList<QString> &rpaths, const bool use_debug_libs) {
 
   const QString bundle_framework_directory = u"Contents/Frameworks"_s;
 
@@ -375,7 +350,7 @@ FrameworkInfo MacDeployTool::ParseOtoolLibraryLine(const QString &line, const QS
         }
       }
       // Try again with substituted rpath.
-      FrameworkInfo resolved_framework_info = ParseOtoolLibraryLine(path, appbundle_path, rpaths, use_debug_libs);
+      FrameworkInfo resolved_framework_info = ParseLibraryPath(path, appbundle_path, rpaths, use_debug_libs);
       if (!resolved_framework_info.framework_name.isEmpty() && QFile::exists(resolved_framework_info.framework_path)) {
         resolved_framework_info.rpath_used = rpath;
         resolved_framework_info.install_name = line_trimmed;
@@ -637,7 +612,7 @@ QList<FrameworkInfo> MacDeployTool::GetQtFrameworks(const QList<DylibInfo> &depe
 
   QList<FrameworkInfo> libraries;
   for (const DylibInfo &dylib_info : dependencies) {
-    const FrameworkInfo info = ParseOtoolLibraryLine(dylib_info.binary_path, appbundle_path, rpaths, use_debug_libs);
+    const FrameworkInfo info = ParseLibraryPath(dylib_info.binary_path, appbundle_path, rpaths, use_debug_libs);
     if (info.framework_name.isEmpty() == false) {
       LogDebug() << "Adding framework:";
       LogDebug() << info;
@@ -681,35 +656,20 @@ QString MacDeployTool::ResolveDyldPrefix(const QString &path, const QString &loa
 
 QList<QString> MacDeployTool::GetBinaryRPaths(const QString &path, const bool resolve, QString executable_path) {
 
-  QProcess process_otool;
-  process_otool.start(u"otool"_s, QStringList() << u"-l"_s << path);
-  process_otool.waitForFinished();
-
-  if (process_otool.exitCode() != 0) {
-    LogError() << process_otool.readAllStandardError();
-  }
+  MachOLoadCommands commands;
+  MachOLoadCommands::Read(path, commands);
 
   if (resolve && executable_path.isEmpty()) {
     executable_path = path;
   }
 
   QList<QString> rpaths;
-  const QString output = QString::fromUtf8(process_otool.readAllStandardOutput());
-  const QStringList output_lines = output.split(u'\n');
-  for (auto it = output_lines.cbegin(), end = output_lines.cend(); it != end; ++it) {
-    if (it->contains("cmd LC_RPATH"_L1) && ++it != end && it->contains("cmdsize"_L1) && ++it != end) {
-      const QString &rpath_cmd = *it;
-      const int path_start = rpath_cmd.indexOf("path "_L1);
-      const int path_end = rpath_cmd.indexOf(" ("_L1);
-      if (path_start >= 0 && path_end >= 0 && path_start < path_end) {
-        const QString rpath = rpath_cmd.mid(path_start + 5, path_end - path_start - 5);
-        if (resolve) {
-          rpaths << ResolveDyldPrefix(rpath, path, executable_path);
-        }
-        else {
-          rpaths << rpath;
-        }
-      }
+  for (const QString &rpath : as_const(commands.rpaths)) {
+    if (resolve) {
+      rpaths << ResolveDyldPrefix(rpath, path, executable_path);
+    }
+    else {
+      rpaths << rpath;
     }
   }
 
@@ -719,7 +679,7 @@ QList<QString> MacDeployTool::GetBinaryRPaths(const QString &path, const bool re
 
 QList<FrameworkInfo> MacDeployTool::GetQtFrameworks(const QString &path, const QString &appbundle_path, const QList<QString> &rpaths, const bool use_debug_libs) {
 
-  const OtoolInfo info = FindDependencyInfo(path);
+  const DependencyInfo info = FindDependencyInfo(path);
   QList<QString> all_rpaths = rpaths + GetBinaryRPaths(path);
   all_rpaths.removeDuplicates();
 
@@ -1870,7 +1830,7 @@ QSet<QString> MacDeployTool::CodesignBundle(const QString &identity, const QStri
       }
     }
 
-    // Also make sure to sign any libraries that will not be found by otool because they are not linked and won't be seen as a dependency.
+    // Also make sure to sign any libraries that will not be found in the load commands because they are not linked and won't be seen as a dependency.
     QDirIterator libraries_iterator(framework_path, QStringList() << u"Libraries"_s, QDir::Dirs | QDir::NoSymLinks, QDirIterator::Subdirectories);
     while (libraries_iterator.hasNext()) {
       libraries_iterator.next();
@@ -1883,7 +1843,7 @@ QSet<QString> MacDeployTool::CodesignBundle(const QString &identity, const QStri
     }
   }
 
-  // Sign all binaries; use otool to find and sign dependencies first.
+  // Sign all binaries; read the load commands to find and sign dependencies first.
   while (!pending_binaries.isEmpty()) {
     const QString binary = pending_binaries.pop();
     if (signed_binaries.contains(binary)) {
@@ -2029,77 +1989,47 @@ bool MacDeployTool::Verify(const QString &appbundle_path) {
       continue;
     }
 
-    QProcess process_otool;
-    process_otool.start(u"otool"_s, QStringList() << u"-L"_s << filepath);
-    process_otool.waitForFinished();
-    if (process_otool.exitStatus() != QProcess::NormalExit || process_otool.exitCode() != 0) {
-      LogError() << "otool failed for" << filepath << ":" << process_otool.readAllStandardError();
+    MachOLoadCommands commands;
+    if (!MachOLoadCommands::Read(filepath, commands)) {
       success = false;
       continue;
     }
-    const QString output = QString::fromLocal8Bit(process_otool.readAllStandardOutput());
-    const QStringList output_lines = output.split(u"\n"_s, Qt::SkipEmptyParts);
-    if (output_lines.size() < 2) {
-      LogError() << "Could not parse otool output:" << output;
-      success = false;
-      continue;
-    }
-    QString first_line = output_lines.first();
-    if (first_line.endsWith(u':')) {
-      first_line.chop(1);
-    }
-    if (!first_line.startsWith(filepath)) {
-      LogError() << "First line" << first_line << "does not match" << filepath;
-      success = false;
-    }
-    static const QRegularExpression regexp(QStringLiteral("^\\t(.+) \\(compatibility version (\\d+\\.\\d+\\.\\d+), current version (\\d+\\.\\d+\\.\\d+)(, weak|, reexport)?\\)$"));
-    for (const QString &output_line : output_lines) {
 
-      if (first_line.startsWith(filepath)) {
+    for (const DylibInfo &dylib : as_const(commands.dylibs)) {
+      const QString &library = dylib.binary_path;
+      if (QFileInfo(library).fileName() == QFileInfo(filepath).fileName()) {  // It's this.
         continue;
       }
-
-      const QRegularExpressionMatch regexp_match = regexp.match(output_line);
-      if (regexp_match.hasMatch()) {
-        const QString library = regexp_match.captured(1);
-        if (QFileInfo(library).fileName() == QFileInfo(filepath).fileName()) {  // It's this.
-          continue;
-        }
-        else if (library.startsWith("@executable_path"_L1)) {
-          QString real_path = library;
-          real_path = real_path.replace("@executable_path"_L1, appbundle_path + "/Contents/MacOS"_L1);
-          if (!QFile::exists(real_path)) {
-            LogError() << real_path << "does not exist for" << filepath;
-            success = false;
-          }
-        }
-        else if (library.startsWith("@rpath"_L1)) {
-          QString real_path = library;
-          real_path = real_path.replace("@rpath"_L1, appbundle_path + "/Contents/Frameworks"_L1);
-          if (!QFile::exists(real_path) && !real_path.endsWith("QtSvg"_L1)) {  // FIXME: Ignore broken svg image plugin.
-            LogError() << real_path << "does not exist for" << filepath;
-            success = false;
-          }
-        }
-        else if (library.startsWith("@loader_path"_L1)) {
-          const QString loader_path = QFileInfo(filepath).path();
-          QString real_path = library;
-          real_path = real_path.replace("@loader_path"_L1, loader_path);
-          if (!QFile::exists(real_path)) {
-            LogError() << real_path << "does not exist for" << filepath;
-            success = false;
-          }
-        }
-        else if (library.startsWith("/System/Library/"_L1) || library.startsWith("/usr/lib/"_L1)) {  // System library
-          continue;
-        }
-        else {
-          LogError() << "File" << filepath << "points to" << library;
+      else if (library.startsWith("@executable_path"_L1)) {
+        QString real_path = library;
+        real_path = real_path.replace("@executable_path"_L1, appbundle_path + "/Contents/MacOS"_L1);
+        if (!QFile::exists(real_path)) {
+          LogError() << real_path << "does not exist for" << filepath;
           success = false;
         }
       }
+      else if (library.startsWith("@rpath"_L1)) {
+        QString real_path = library;
+        real_path = real_path.replace("@rpath"_L1, appbundle_path + "/Contents/Frameworks"_L1);
+        if (!QFile::exists(real_path) && !real_path.endsWith("QtSvg"_L1)) {  // FIXME: Ignore broken svg image plugin.
+          LogError() << real_path << "does not exist for" << filepath;
+          success = false;
+        }
+      }
+      else if (library.startsWith("@loader_path"_L1)) {
+        const QString loader_path = QFileInfo(filepath).path();
+        QString real_path = library;
+        real_path = real_path.replace("@loader_path"_L1, loader_path);
+        if (!QFile::exists(real_path)) {
+          LogError() << real_path << "does not exist for" << filepath;
+          success = false;
+        }
+      }
+      else if (library.startsWith("/System/Library/"_L1) || library.startsWith("/usr/lib/"_L1)) {  // System library
+        continue;
+      }
       else {
-        LogError() << "Could not parse otool output line:" << output_line;
+        LogError() << "File" << filepath << "points to" << library;
         success = false;
       }
     }

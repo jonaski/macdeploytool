@@ -16,7 +16,7 @@
 
 #include "frameworkinfo.h"
 #include "dylibinfo.h"
-#include "otoolinfo.h"
+#include "dependencyinfo.h"
 #include "applicationbundleinfo.h"
 #include "deploymentinfo.h"
 #include "gstreamerpluginset.h"
@@ -49,8 +49,8 @@ class MacDeployTool {
   bool CopyFilePrintStatus(const QString &source, const QString &destination);
   static bool LinkFilePrintStatus(const QString &file, const QString &link);
   static void Patch_debugInInfoPlist(const QString &info_plist_path);
-  static OtoolInfo FindDependencyInfo(const QString &binary_path);
-  FrameworkInfo ParseOtoolLibraryLine(const QString &line, const QString &app_bundle_path, const QList<QString> &rpaths, const bool use_debug_libs);
+  static DependencyInfo FindDependencyInfo(const QString &binary_path);
+  FrameworkInfo ParseLibraryPath(const QString &line, const QString &app_bundle_path, const QList<QString> &rpaths, const bool use_debug_libs);
   static QString FindAppBinary(const QString &app_bundle_path);
   static QStringList FindAppFrameworkNames(const QString &app_bundle_path);
   static QStringList FindAppFrameworkPaths(const QString &app_bundle_path);

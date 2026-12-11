@@ -8,7 +8,7 @@ Compared to upstream `macdeployqt`, it additionally supports deploying GIO modul
 
 ## What it does
 
-1. **Deploys Qt frameworks** — inspects the app binary (and any additional executables/libraries) with `otool`, resolves their Qt framework and dylib dependencies (including transitive ones), copies them into `Contents/Frameworks`, and rewrites install names and rpaths with `install_name_tool` so the bundle no longer depends on anything outside itself.
+1. **Deploys Qt frameworks** — inspects the app binary (and any additional executables/libraries) by reading their Mach-O load commands directly, resolves their Qt framework and dylib dependencies (including transitive ones), copies them into `Contents/Frameworks`, and rewrites install names and rpaths with `install_name_tool` so the bundle no longer depends on anything outside itself.
 2. **Deploys Qt plugins** — copies the platform, style, image format, network, SQL, WebView, and other plugins that are actually needed, based on which Qt modules ended up being deployed. Plugins that use private API (and would make the bundle App Store non-compliant) can be skipped with `--appstore-compliant`.
 3. **Deploys GIO modules** — if the app depends on `libgio-2.0`, its modules directory (GSettings backends, TLS backend, proxy resolvers, volume monitors) is located and bundled automatically.
 4. **Deploys GStreamer plugins** — if the app depends on `libgstreamer-1.0`, you can opt in to bundling either all installed GStreamer plugins or a specific, named subset.
@@ -28,7 +28,6 @@ At runtime, `macdeploytool` also expects the following command-line utilities to
 
 | Tool | When it's required |
 |---|---|
-| `otool` | Always |
 | `install_name_tool` | Always |
 | `strip` | Unless `--no-strip` (or `--use-debug-libs`, which implies it) is used |
 | `codesign` | Only when code signing is requested (`--codesign` or `--sign-for-notarization`) |
